@@ -7,7 +7,7 @@ Currently a work-in-progress-- see "What is verified" below.
 ## Solving a single formula
 
 ```bash
-cargo run --release -- formula.cnf.            # solve a DIMACS CNF file
+cargo run --release -- formula.cnf             # solve a DIMACS CNF file
 cargo run --release -- formula.cnf proof.lrat  # also write an LRAT proof if UNSAT
 ```
 
