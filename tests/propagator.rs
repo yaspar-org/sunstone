@@ -482,32 +482,31 @@ impl ExternalPropagator for NewVariablePropagator {
     }
 }
 
-fn solve_with_new_variable(clauses_over_new_var: Vec<Vec<i32>>) -> (SolveResult, [i32; 3]) {
-    let mut solver = Solver::<NewVariablePropagator>::new(&[vec![1, 2]]);
-    let propagator = NewVariablePropagator {
-        new_var: 3,
-        observing_new_var: false,
-        clauses: clauses_over_new_var,
-    };
-    solver.connect_external_propagator(propagator);
-    solver.add_observed_var(1);
-    solver.add_observed_var(2);
-    let result = solver.solve();
-    let values = [solver.val(1), solver.val(2), solver.val(3)];
-    (result, values)
-}
-
 #[test]
 fn new_variable_from_callback_is_sat() {
-    let (result, values) = solve_with_new_variable(vec![vec![3], vec![-3, -1]]);
-    assert!(matches!(result, SolveResult::Sat));
-    assert_eq!(values, [-1, 2, 3]);
+    let mut solver = Solver::<NewVariablePropagator>::new(&[vec![1, 2]]);
+    solver.connect_external_propagator(NewVariablePropagator {
+        new_var: 3,
+        observing_new_var: false,
+        clauses: vec![vec![3], vec![-3, -1]],
+    });
+    solver.add_observed_var(1);
+    solver.add_observed_var(2);
+    assert!(matches!(solver.solve(), SolveResult::Sat));
+    assert_eq!([solver.val(1), solver.val(2), solver.val(3)], [-1, 2, 3]);
 }
 
 #[test]
 fn new_variable_from_callback_is_unsat() {
-    let (result, _) = solve_with_new_variable(vec![vec![3], vec![-3, -1], vec![-3, -2]]);
-    assert!(matches!(result, SolveResult::Unsat));
+    let mut solver = Solver::<NewVariablePropagator>::new(&[vec![1, 2]]);
+    solver.connect_external_propagator(NewVariablePropagator {
+        new_var: 3,
+        observing_new_var: false,
+        clauses: vec![vec![3], vec![-3, -1], vec![-3, -2]],
+    });
+    solver.add_observed_var(1);
+    solver.add_observed_var(2);
+    assert!(matches!(solver.solve(), SolveResult::Unsat));
 }
 
 #[test]
