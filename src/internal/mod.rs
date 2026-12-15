@@ -17,7 +17,7 @@ pub(crate) mod reduce;
 pub(crate) mod search;
 pub(crate) mod watch;
 
-pub use dimacs::parse_dimacs;
+pub use dimacs::{DimacsError, parse_dimacs};
 pub use search::{
     BOUNDED_CONFLICT_BUDGET, run_cdcl_search, run_cdcl_search_recording,
     run_cdcl_search_with_budget, run_cdcl_search_with_budget_and_tracer,

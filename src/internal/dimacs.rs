@@ -10,8 +10,10 @@ use std::fmt;
 pub enum DimacsError {
     MissingHeader,
     MalformedHeader(String),
+    DuplicateHeader,
     VariableOutOfRange { var: u32, max: u32 },
     BadLiteral(String),
+    UnterminatedClause,
     ClauseCountMismatch { declared: usize, found: usize },
 }
 
@@ -20,10 +22,12 @@ impl fmt::Display for DimacsError {
         match self {
             DimacsError::MissingHeader => write!(f, "missing `p cnf` header"),
             DimacsError::MalformedHeader(l) => write!(f, "malformed header: {l:?}"),
+            DimacsError::DuplicateHeader => write!(f, "more than one `p cnf` header"),
             DimacsError::VariableOutOfRange { var, max } => {
                 write!(f, "variable {var} exceeds declared maximum {max}")
             }
             DimacsError::BadLiteral(t) => write!(f, "invalid literal token: {t:?}"),
+            DimacsError::UnterminatedClause => write!(f, "last clause is not terminated by 0"),
             DimacsError::ClauseCountMismatch { declared, found } => {
                 write!(f, "declared {declared} clauses but found {found}")
             }
@@ -33,9 +37,7 @@ impl fmt::Display for DimacsError {
 
 impl std::error::Error for DimacsError {}
 
-/// Parse DIMACS CNF into clauses, enforcing the `p cnf V C` header: the header
-/// must precede clauses, no literal may exceed `V`, and the clause count must
-/// equal `C`.
+/// Parse DIMACS CNF into clauses
 pub fn parse_dimacs(input: &str) -> Result<Vec<Vec<i32>>, DimacsError> {
     let mut clauses: Vec<Vec<i32>> = Vec::new();
     let mut cur: Vec<i32> = Vec::new();
@@ -47,6 +49,9 @@ pub fn parse_dimacs(input: &str) -> Result<Vec<Vec<i32>>, DimacsError> {
             continue;
         }
         if let Some(rest) = line.strip_prefix('p') {
+            if header.is_some() {
+                return Err(DimacsError::DuplicateHeader);
+            }
             let parts: Vec<&str> = rest.split_whitespace().collect();
             match parts.as_slice() {
                 ["cnf", v, c] => {
@@ -84,7 +89,7 @@ pub fn parse_dimacs(input: &str) -> Result<Vec<Vec<i32>>, DimacsError> {
 
     let (_, declared) = header.ok_or(DimacsError::MissingHeader)?;
     if !cur.is_empty() {
-        clauses.push(cur);
+        return Err(DimacsError::UnterminatedClause);
     }
     if clauses.len() != declared {
         return Err(DimacsError::ClauseCountMismatch {
@@ -93,4 +98,23 @@ pub fn parse_dimacs(input: &str) -> Result<Vec<Vec<i32>>, DimacsError> {
         });
     }
     Ok(clauses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_second_header() {
+        let r = parse_dimacs("p cnf 2 1\n1 0\np cnf 3 2\n3 0\n");
+        assert_eq!(r, Err(DimacsError::DuplicateHeader));
+    }
+
+    #[test]
+    fn rejects_unterminated_clause() {
+        assert_eq!(
+            parse_dimacs("p cnf 2 2\n1 0\n-1 2"),
+            Err(DimacsError::UnterminatedClause)
+        );
+    }
 }
