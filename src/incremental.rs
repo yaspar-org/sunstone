@@ -279,7 +279,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
     {
         match self.state {
             IpasirState::Unsat => {},
-            _ => contract_broken("current state must be UNSAT in order to call val"),
+            _ => contract_broken("current state must be UNSAT in order to call failed"),
         }
         self.internal.failed(lit)
     }
