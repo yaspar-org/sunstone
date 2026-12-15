@@ -264,3 +264,20 @@ fn an_assumed_variable_is_used() {
         other => panic!("expected Sat, got {}", tag(&other)),
     }
 }
+
+#[test]
+#[should_panic(expected = "current state must be SAT")]
+fn val_after_unsat_panics() {
+    let mut solver = PlainSolver::new(&[vec![1], vec![-1]]);
+    assert!(matches!(solver.solve(), SolveResult::Unsat));
+    solver.val(1);
+}
+
+#[test]
+#[should_panic(expected = "current state must be UNSAT")]
+fn failed_after_sat_panics() {
+    let mut solver = PlainSolver::new(&[vec![1, 2]]);
+    solver.assume(1);
+    assert!(matches!(solver.solve(), SolveResult::Sat));
+    solver.failed(1);
+}
