@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! DIMACS CNF parsing with `p cnf` header validation.
+//! DIMACS CNF parsing
 
 use std::fmt;
 
@@ -48,13 +48,13 @@ pub fn parse_dimacs(input: &str) -> Result<Vec<Vec<i32>>, DimacsError> {
         if line.is_empty() || line.starts_with('c') {
             continue;
         }
-        if let Some(rest) = line.strip_prefix('p') {
+        if line.starts_with('p') {
             if header.is_some() {
                 return Err(DimacsError::DuplicateHeader);
             }
-            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let parts: Vec<&str> = line.split_whitespace().collect();
             match parts.as_slice() {
-                ["cnf", v, c] => {
+                ["p", "cnf", v, c] => {
                     let vars = v
                         .parse::<u32>()
                         .map_err(|_| DimacsError::MalformedHeader(line.to_string()))?;
@@ -108,6 +108,15 @@ mod tests {
     fn rejects_second_header() {
         let r = parse_dimacs("p cnf 2 1\n1 0\np cnf 3 2\n3 0\n");
         assert_eq!(r, Err(DimacsError::DuplicateHeader));
+    }
+
+    #[test]
+    fn rejects_header_without_space() {
+        assert_eq!(
+            parse_dimacs("pcnf 2 1\n1 2 0\n"),
+            Err(DimacsError::MalformedHeader("pcnf 2 1".to_string()))
+        );
+        assert_eq!(parse_dimacs("p  cnf\t2 1\n1 2 0\n"), Ok(vec![vec![1, 2]]));
     }
 
     #[test]
