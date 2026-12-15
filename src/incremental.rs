@@ -253,7 +253,6 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
 
     /// The value of `lit` in the solver's current model. If `lit` is assigned true you get `lit`.
     /// If it is assigned false you get `-lit`. You may also get `0` if the model doesn't assign it.
-    /// Panics unless the last solve returned `Sat` and the solver has not changed since.
     pub fn val(&self, lit: i32) -> (r: i32)
         requires
             self.solver_invariant(),
@@ -270,8 +269,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
         self.internal.val(lit)
     }
 
-    /// Whether `lit` is a failed assumption of the last solve. Panics unless the last solve
-    /// returned `Unsat` and the solver has not changed since.
+    /// Whether `lit` is a failed assumption of the last solve
     pub fn failed(&self, lit: i32) -> (r: bool)
         requires
             self.solver_invariant(),
