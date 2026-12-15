@@ -1,0 +1,16 @@
+[package]
+name = "ipasir-spec"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Verus specifications for incremental SAT solving interfaces"
+authors = ["the Amazon Trusted Solver team"]
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
+
+[dependencies]
+vstd = "=0.0.0-2026-12-13-1030"

@@ -1,0 +1,25 @@
+[package]
+name = "sunstone"
+version = "0.1.0"
+edition = "2024"
+readme = "README.md"
+license = "Apache-2.0"
+description = "An incremental SAT solver verified in Verus"
+authors = ["the Amazon Trusted Solver team"]
+keywords = ["SAT", "solver", "logic"]
+categories = ["science"]
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
+unreachable_pub = "warn"
+
+[dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
+ipasir-spec = { path = "ipasir-spec" }
+vstd = "=0.0.0-2026-12-13-1030"
+
+[workspace]
+members = [".", "ipasir-spec"]

@@ -1,0 +1,96 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! DIMACS CNF parsing with `p cnf` header validation.
+
+use std::fmt;
+
+/// Why a DIMACS input was rejected.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DimacsError {
+    MissingHeader,
+    MalformedHeader(String),
+    VariableOutOfRange { var: u32, max: u32 },
+    BadLiteral(String),
+    ClauseCountMismatch { declared: usize, found: usize },
+}
+
+impl fmt::Display for DimacsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DimacsError::MissingHeader => write!(f, "missing `p cnf` header"),
+            DimacsError::MalformedHeader(l) => write!(f, "malformed header: {l:?}"),
+            DimacsError::VariableOutOfRange { var, max } => {
+                write!(f, "variable {var} exceeds declared maximum {max}")
+            }
+            DimacsError::BadLiteral(t) => write!(f, "invalid literal token: {t:?}"),
+            DimacsError::ClauseCountMismatch { declared, found } => {
+                write!(f, "declared {declared} clauses but found {found}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DimacsError {}
+
+/// Parse DIMACS CNF into clauses, enforcing the `p cnf V C` header: the header
+/// must precede clauses, no literal may exceed `V`, and the clause count must
+/// equal `C`.
+pub fn parse_dimacs(input: &str) -> Result<Vec<Vec<i32>>, DimacsError> {
+    let mut clauses: Vec<Vec<i32>> = Vec::new();
+    let mut cur: Vec<i32> = Vec::new();
+    let mut header: Option<(u32, usize)> = None;
+
+    for line in input.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('c') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('p') {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            match parts.as_slice() {
+                ["cnf", v, c] => {
+                    let vars = v
+                        .parse::<u32>()
+                        .map_err(|_| DimacsError::MalformedHeader(line.to_string()))?;
+                    let count = c
+                        .parse::<usize>()
+                        .map_err(|_| DimacsError::MalformedHeader(line.to_string()))?;
+                    header = Some((vars, count));
+                }
+                _ => return Err(DimacsError::MalformedHeader(line.to_string())),
+            }
+            continue;
+        }
+
+        let (max_var, _) = header.ok_or(DimacsError::MissingHeader)?;
+        for tok in line.split_whitespace() {
+            let lit = tok
+                .parse::<i32>()
+                .map_err(|_| DimacsError::BadLiteral(tok.to_string()))?;
+            if lit == 0 {
+                clauses.push(std::mem::take(&mut cur));
+            } else if lit == i32::MIN {
+                return Err(DimacsError::BadLiteral(tok.to_string()));
+            } else {
+                let var = lit.unsigned_abs();
+                if var > max_var {
+                    return Err(DimacsError::VariableOutOfRange { var, max: max_var });
+                }
+                cur.push(lit);
+            }
+        }
+    }
+
+    let (_, declared) = header.ok_or(DimacsError::MissingHeader)?;
+    if !cur.is_empty() {
+        clauses.push(cur);
+    }
+    if clauses.len() != declared {
+        return Err(DimacsError::ClauseCountMismatch {
+            declared,
+            found: clauses.len(),
+        });
+    }
+    Ok(clauses)
+}
