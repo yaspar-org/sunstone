@@ -4,7 +4,7 @@
 //! Sunstone: an incremental SAT solver with support for user propagators. Soundness is proven using
 //! Verus. Models and proof certificates can also be produced when needed. See the README for more.
 
-#![cfg_attr(verus_keep_ghost, feature(allocator_api))]
+#![cfg_attr(verus_keep_ghost, feature(allocator_ext))]
 
 pub mod incremental;
 pub mod internal;
