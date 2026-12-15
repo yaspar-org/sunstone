@@ -8,6 +8,7 @@ use vstd::prelude::*;
 
 verus! {
 
+#[derive(Clone, Copy)]
 pub enum IpasirState {
     Unknown,
     Sat,
