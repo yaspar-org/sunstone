@@ -36,6 +36,7 @@ use vstd::float::FloatBitsProperties;
 #[allow(unused_imports)]
 use vstd::prelude::*;
 
+use crate::specs::standard_library::contract_broken;
 pub use ipasir_spec::external_propagator::{
     CallbackResponse, CheckFoundModelOutcome, DecideResponse, ExternalClause, ExternalPropagator,
     PropagateResponse,
@@ -51,7 +52,7 @@ pub struct Solver<'a, P: ExternalPropagator = NoPropagator> {
     propagator: Option<P>,
     sent: Ghost<Seq<Notification>>,
     terminator: Option<&'a mut dyn Terminator>,
-    state: Ghost<IpasirState>,
+    state: IpasirState,
 }
 
 /// A solver with no propagator.
@@ -87,7 +88,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
             propagator: None,
             sent: Ghost(Seq::empty()),
             terminator: None,
-            state: Ghost(IpasirState::Unknown),
+            state: IpasirState::Unknown,
         };
         proof { s.lemma_observed_empty(); }
         s
@@ -118,7 +119,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
         }
         let ghost s1 = self.internal;
         self.internal.add_clause(clause, &mut self.recorder);
-        self.state = Ghost(IpasirState::Unknown);
+        self.state = IpasirState::Unknown;
         proof {
             lemma_notif_trans(&s0, &s1, &self.internal);
             self.lemma_observing_kept(old(self));
@@ -146,7 +147,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
         panic_if_not_literal(lit);
         let ghost s0 = self.internal;
         self.internal.assume(lit);
-        self.state = Ghost(IpasirState::Unknown);
+        self.state = IpasirState::Unknown;
         proof {
             s0.lemma_root_conflict_kept(&self.internal);
             self.lemma_observing_kept(old(self));
@@ -241,7 +242,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
             },
         };
         self.recorder.certify();
-        self.state = Ghost(r);
+        self.state = r;
         proof {
             self.internal.lemma_solved_theorems(&old(self).internal, &self.recorder, &old(self).recorder, r);
             self.lemma_solved(old(self), r);
@@ -252,26 +253,36 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
 
     /// The value of `lit` in the solver's current model. If `lit` is assigned true you get `lit`.
     /// If it is assigned false you get `-lit`. You may also get `0` if the model doesn't assign it.
+    /// Panics unless the last solve returned `Sat` and the solver has not changed since.
     pub fn val(&self, lit: i32) -> (r: i32)
         requires
             self.solver_invariant(),
+            self.state() is Sat,
         ensures
             lit != 0 && self.holds(lit as int) ==> r == lit,
             lit != 0 && lit != i32::MIN && self.holds(-(lit as int)) ==> r == -lit,
             !self.holds(lit as int) && !self.holds(-(lit as int)) ==> r == 0,
     {
-        // TODO we should have a runtime check that the state is SAT
+        match self.state {
+            IpasirState::Sat => {},
+            _ => contract_broken("current state must be SAT in order to call val"),
+        }
         self.internal.val(lit)
     }
 
-    /// Whether `lit` is a failed assumption of the last solve
+    /// Whether `lit` is a failed assumption of the last solve. Panics unless the last solve
+    /// returned `Unsat` and the solver has not changed since.
     pub fn failed(&self, lit: i32) -> (r: bool)
         requires
             self.solver_invariant(),
+            self.state() is Unsat,
         ensures
             r == self.is_failed(lit),
     {
-        // TODO we should have a runtime check that the state is UNSAT
+        match self.state {
+            IpasirState::Unsat => {},
+            _ => contract_broken("current state must be UNSAT in order to call val"),
+        }
         self.internal.failed(lit)
     }
 
@@ -288,7 +299,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
     {
         let ghost s0 = self.internal;
         self.internal.reset_assumptions();
-        self.state = Ghost(IpasirState::Unknown);
+        self.state = IpasirState::Unknown;
         proof {
             s0.lemma_notif_frame(&self.internal);
             self.lemma_observing_kept(old(self));
@@ -334,7 +345,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
         }
         self.propagator = Some(propagator);
         self.sent = Ghost(Seq::empty());
-        self.state = Ghost(IpasirState::Unknown);
+        self.state = IpasirState::Unknown;
         proof { self.lemma_observed_same_as(&s_mid); }
         proof {
             let mid = ProtocolState { external_propagator_connected: false, ..c0 };
@@ -408,11 +419,11 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
         panic_if_not_variable(var);
         match &mut self.propagator {
             Some(q) => q.add_observed_var(var),
-            None => crate::specs::standard_library::contract_broken("connect a propagator before observing variables"),
+            None => contract_broken("connect a propagator before observing variables"),
         }
         let ghost s0 = self.internal;
         self.internal.add_observed_var(var as usize);
-        self.state = Ghost(IpasirState::Unknown);
+        self.state = IpasirState::Unknown;
         proof {
             s0.lemma_root_conflict_kept(&self.internal);
             self.lemma_observed_added(old(self), var as int);
@@ -508,7 +519,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
             final(self).solver_invariant(),
     {
         if !self.recorder.nothing_recorded() {
-            crate::specs::standard_library::contract_broken("connect the proof tracer before adding clauses or solving");
+            contract_broken("connect the proof tracer before adding clauses or solving");
         }
         let ghost s0 = *self;
         self.recorder.connect(tracer);
@@ -662,7 +673,7 @@ impl<'a, P: ExternalPropagator> Solver<'a, P> {
 
     /// The IPASIR state.
     pub closed spec fn state(&self) -> IpasirState {
-        self.state@
+        self.state
     }
 
     /// The state invariant:
