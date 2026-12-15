@@ -47,6 +47,10 @@ impl Internal {
         // Stop watching the doomed clauses, so deleting them changes no watch.
         let ghost pre_unwatch = *self;
         let n = self.watches.len();
+        // Clippy complains about this: "the loop variable `x` is only used to index `self.watches`"
+        // and suggests "for <item> in self.watches.iter_mut().take(n)" but this doesn't work with
+        // the Verus "proof" blocks.
+        #[allow(clippy::needless_range_loop)]
         for x in 0..n
             invariant
                 self.rebuild_watches_inv(&pre_unwatch, n as int, doomed_marks@, x as int),
