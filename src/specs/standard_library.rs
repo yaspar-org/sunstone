@@ -10,7 +10,8 @@ use vstd::prelude::*;
 
 verus! {
 
-// TRUSTED: the target is 64-bit (`usize` is 8 bytes).
+// The target is 64-bit (`usize` is 8 bytes). This gets expanded to an assertion that is evaluated
+// at compile time, so build will fail if we are on a machine where this isn't true.
 global size_of usize == 8;
 
 // TRUSTED: `die` never returns: it panics with `msg`.
