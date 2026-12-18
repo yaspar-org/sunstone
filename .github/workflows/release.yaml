@@ -1,0 +1,46 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish to crates.io
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish ipasir-spec if its version is new
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "ipasir-spec") | .version')
+          if curl -sfA 'sunstone-release (github.com/yaspar-org/sunstone)' "https://crates.io/api/v1/crates/ipasir-spec/$version" > /dev/null; then
+            echo "ipasir-spec $version already published, skipping"
+          else
+            cargo publish -p ipasir-spec
+          fi
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+      - name: Publish sunstone
+        run: cargo publish -p sunstone
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
