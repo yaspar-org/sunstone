@@ -42,7 +42,7 @@ You don't need to run Verus to use Sunstone, but if you want to run verification
 
 ## What is verified
 
-More details will be added in a separate document. In short:
+See [SOUNDNESS.md](SOUNDNESS.md) for details. In short:
 
 * **Non-incremental use**. Verus proves correct any SAT or UNSAT result provided by sunstone. Every proof step the solver sends to a tracer is a valid LRUP step.
 * **Incremental use**. Verus proves correct the basic IPASIR interface. With an external propagator connected, Verus proves correct the IPASIR-UP interface, assuming the propagator meets the `ExternalPropagator` contract.
