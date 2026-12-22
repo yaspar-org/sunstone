@@ -2,9 +2,12 @@
 name = "ipasir-spec"
 version = "0.1.0"
 edition = "2024"
+repository = "https://github.com/yaspar-org/sunstone"
 license = "Apache-2.0"
 description = "Verus specifications for incremental SAT solving interfaces"
 authors = ["the Amazon Trusted Solver team"]
+keywords = ["SAT", "ipasir", "verus", "specification"]
+categories = ["science"]
 
 [package.metadata.verus]
 verify = true
