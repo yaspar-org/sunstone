@@ -51,6 +51,7 @@ pub(crate) open spec fn reordered_from(sorted: Seq<usize>, cands: Seq<usize>) ->
 pub(crate) open spec fn deletion_keys_inv(clauses: &ClauseDb, cands: Seq<usize>, deletion_keys: Seq<u64>, i: int) -> bool {
     &&& db_wf(clauses)
     &&& indices_below(cands, db_view(clauses).len() as int)
+    &&& all_live_clause_indices(cands, db_view(clauses))
     &&& deletion_keys.len() == i
 }
 

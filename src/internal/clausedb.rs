@@ -5,12 +5,9 @@
 //!
 //! Each clause is a header followed by its literals, so a clause and its
 //! metadata are one object. Indices are append-only so the verified checker's
-//! proof chains stay valid; swaps keep the literal set; deleted clauses leave
-//! dead space (no compaction).
-//!
-//! TODO : Add compaction procedure. Clause indices and proof ids must survive
-//! it, so a pass rewrites `refs` and moves literals while keeping every `refs`
-//! slot in place.
+//! proof chains stay valid; swaps keep the literal set. `collect_garbage` frees
+//! the arena space of deleted clauses; their indices stay, with nothing stored
+//! behind them.
 
 verus! {
 
@@ -34,12 +31,18 @@ const LEARNED: u32 = 0x8000_0000;
 const DELETED: u32 = 0x4000_0000;
 /// The bits of the glue word that hold the LBD.
 const LBD_MASK: u32 = 0x3fff_ffff;
+/// The `refs` slot of a deleted clause whose arena space was freed.
+const FREED: Cref = u32::MAX;
 
 pub(crate) struct ClauseDb {
     /// All clauses, concatenated: [header, literals] per clause.
     arena: Vec<u32>,
-    /// `refs[ci]` is the arena offset of clause `ci`'s header.
+    /// `refs[ci]` is the arena offset of clause `ci`'s header, or `FREED`.
     refs: Vec<Cref>,
+    /// The clause behind each `FREED` slot, by index.
+    freed: Ghost<Seq<ClauseEntry>>,
+    /// Arena entries held by deleted clauses, freed by the next `collect_garbage`.
+    garbage: usize,
 }
 
 impl ClauseDb {
@@ -51,6 +54,8 @@ impl ClauseDb {
         let db = ClauseDb {
             arena: Vec::with_capacity(num_clauses.wrapping_mul(HDR).wrapping_add(num_lits)),
             refs: Vec::with_capacity(num_clauses),
+            freed: Ghost(Seq::empty()),
+            garbage: 0,
         };
         proof { assert(db_view(&db) =~= Seq::<ClauseEntry>::empty()); }
         db
@@ -75,14 +80,18 @@ impl ClauseDb {
         let ghost old_arena = self.arena@;
         let ci = self.refs.len();
         let start = self.arena.len();
-        // Offsets and lengths are stored as `u32`.
-        if start > u32::MAX as usize {
+        // Offsets and lengths are stored as `u32`, and indices fit a watch.
+        if ci >= 0x7fff_ffff {
+            crate::specs::standard_library::die("too many clauses");
+        }
+        if start >= u32::MAX as usize {
             crate::specs::standard_library::die("clause arena exceeds u32 offsets");
         }
         if lits.len() > u32::MAX as usize {
             crate::specs::standard_library::die("clause exceeds u32 literals");
         }
         self.refs.push(start as Cref);
+        self.freed = Ghost(self.freed@.push(not_freed()));
         self.arena.push(2); // pos: scan starts past the two watched literals
         self.arena.push(lits.len() as u32);
         self.arena.push(glue_word(lbd, learned));
@@ -109,6 +118,7 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
         ensures
             b == self.refs@[ci as int] + HDR,
             b + db_view(self)[ci as int].lits.len() <= self.arena@.len(),
@@ -122,9 +132,11 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
         ensures
             view_clause(lits@) == db_view(self)[ci as int].lits,
     {
+        proof { lemma_resident(self, ci as int); }
         let cref = self.refs[ci] as usize;
         let len = self.arena[cref + 1] as usize;
         let base = cref + HDR;
@@ -153,6 +165,7 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
         ensures
             n == db_view(self)[ci as int].lits.len(),
     {
@@ -165,6 +178,7 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
             k < db_view(self)[ci as int].lits.len(),
         ensures
             l as int == db_view(self)[ci as int].lits[k as int],
@@ -178,6 +192,7 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
         ensures
             p <= db_view(self)[ci as int].lits.len(),
             db_view(self)[ci as int].lits.len() >= 2 ==> p >= 2,
@@ -191,11 +206,13 @@ impl ClauseDb {
         requires
             db_wf(old(self)),
             ci < db_view(old(self)).len(),
+            !db_view(old(self))[ci as int].deleted,
             2 <= p <= db_view(old(self))[ci as int].lits.len(),
         ensures
             db_wf(final(self)),
             db_view(final(self)) == db_view(old(self)),
     {
+        proof { lemma_resident(self, ci as int); }
         let cref = self.refs[ci] as usize;
         self.arena.set(cref, p as u32);
         proof { lemma_word_unchanged_view(old(self), self, cref as int); }
@@ -207,6 +224,7 @@ impl ClauseDb {
         requires
             db_wf(old(self)),
             ci < db_view(old(self)).len(),
+            !db_view(old(self))[ci as int].deleted,
             a < db_view(old(self))[ci as int].lits.len(),
             b < db_view(old(self))[ci as int].lits.len(),
         ensures
@@ -224,6 +242,7 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
         ensures
             id as int == db_view(self)[ci as int].id,
     {
@@ -242,7 +261,7 @@ impl ClauseDb {
         ensures
             d == db_view(self)[ci as int].deleted,
     {
-        self.arena[self.refs[ci] as usize + 2] & DELETED != 0
+        self.refs[ci] == FREED || self.arena[self.refs[ci] as usize + 2] & DELETED != 0
     }
 
     /// Whether conflict analysis learned the clause.
@@ -251,25 +270,29 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
         ensures
             l == db_view(self)[ci as int].learned,
     {
         self.arena[self.refs[ci] as usize + 2] & LEARNED != 0
     }
 
-    /// Drop the clause, leaving its arena space in place.
+    /// Drop the clause, leaving its arena space in place until `collect_garbage`.
     #[inline]
     pub(crate) fn mark_deleted(&mut self, ci: usize)
         requires
             db_wf(old(self)),
             ci < db_view(old(self)).len(),
+            !db_view(old(self))[ci as int].deleted,
         ensures
             db_wf(final(self)),
             db_view(final(self)) == with_deleted(db_view(old(self)), ci as int),
     {
+        proof { lemma_resident(self, ci as int); }
         let cref = self.refs[ci] as usize;
         let glue = self.arena[cref + 2];
         self.arena.set(cref + 2, glue | DELETED);
+        self.garbage = self.garbage.saturating_add(HDR + self.arena[cref + 1] as usize);
         proof { lemma_mark_deleted_view(old(self), self, ci as int); }
     }
 
@@ -279,14 +302,58 @@ impl ClauseDb {
         requires
             db_wf(old(self)),
             ci < db_view(old(self)).len(),
+            !db_view(old(self))[ci as int].deleted,
         ensures
             db_wf(final(self)),
             db_view(final(self)) == db_view(old(self)),
     {
+        proof { lemma_resident(self, ci as int); }
         let cref = self.refs[ci] as usize;
         let act = bumped_act_bits(self.arena[cref + 3]);
         self.arena.set(cref + 3, act);
         proof { lemma_word_unchanged_view(old(self), self, cref as int + 3); }
+    }
+
+    /// Copy the clauses that are not deleted into a new arena and drop the old one, freeing the
+    /// space of deleted clauses. Every index names the same clause as before.
+    ///
+    /// Waits until the space to free is at least half the size of the arena and `refs` together.
+    pub(crate) fn collect_garbage(&mut self)
+        requires
+            db_wf(old(self)),
+        ensures
+            db_wf(final(self)),
+            db_view(final(self)) == db_view(old(self)),
+    {
+        if self.garbage < self.arena.len() / 2 + self.refs.len() / 2 {
+            return;
+        }
+        let n = self.refs.len();
+        let mut arena: Vec<u32> = Vec::with_capacity(self.arena.len().saturating_sub(self.garbage));
+        let mut refs: Vec<Cref> = Vec::with_capacity(n);
+        let ghost mut freed: Seq<ClauseEntry> = Seq::empty();
+        for ci in 0..n
+            invariant
+                self.collect_inv(arena@, refs@, freed, n as int, ci as int),
+        {
+            let ghost (arena0, refs0, freed0) = (arena@, refs@, freed);
+            if self.deleted(ci) {
+                refs.push(FREED);
+                proof { freed = freed.push(db_view(self)[ci as int]); }
+            } else {
+                let start = self.refs[ci] as usize;
+                let end = start + HDR + self.arena[start + 1] as usize;
+                refs.push(arena.len() as Cref);
+                arena.extend_from_slice(&self.arena[start..end]);
+                proof { freed = freed.push(not_freed()); }
+            }
+            proof { self.lemma_collect_step(arena0, refs0, freed0, arena@, refs@, freed, ci as int); }
+        }
+        self.arena = arena;
+        self.refs = refs;
+        self.freed = Ghost(freed);
+        self.garbage = 0;
+        proof { lemma_collected(old(self), self); }
     }
 }
 
@@ -311,6 +378,7 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
     {
         self.arena[self.refs[ci] as usize + 2] & LBD_MASK
     }
@@ -322,6 +390,7 @@ impl ClauseDb {
         requires
             db_wf(self),
             ci < db_view(self).len(),
+            !db_view(self)[ci as int].deleted,
     {
         self.arena[self.refs[ci] as usize + 3]
     }
@@ -419,7 +488,7 @@ impl ClauseDb {
         }
         let e = entry_at(a, start);
         assert(e.lits =~= view_clause(lits));
-        assert forall|cj: int| 0 <= cj < old_view.len() implies
+        assert forall|cj: int| 0 <= cj < old_view.len() && old.refs@[cj] != FREED implies
             #[trigger] entry_at(a, old.refs@[cj] as int) == old_view[cj] by {
             let c = old.refs@[cj] as int;
             assert(a[c] == old_arena[c]);
@@ -429,15 +498,14 @@ impl ClauseDb {
             assert(a[c + 5] == old_arena[c + 5]);
             assert(entry_at(a, c).lits =~= entry_at(old_arena, c).lits);
         }
-        assert(db_view(self) =~= old_view.push(e));
-        // The new header starts past every earlier clause, so at word `6 * ci` or later.
-        if ci > 0 {
-            let p = ci - 1;
-            assert(old.refs@[p] >= 6 * p);
-            assert(end_at(old_arena, old.refs@[p] as int) <= old_arena.len());
-        }
         assert(self.refs@[ci] == start as u32);
         assert(a[start] == hdr_arena[start]);
+        assert(db_view(self) =~= old_view.push(e));
+        assert forall|cj: int| 0 <= cj < old.refs@.len() && old.refs@[cj] != FREED implies
+            end_at(a, #[trigger] old.refs@[cj] as int) == end_at(old_arena, old.refs@[cj] as int) by {
+            let c = old.refs@[cj] as int;
+            assert(a[c + 1] == old_arena[c + 1]);
+        }
     }
 
     /// Writing the literals of a new clause at `start`, after `i` of them: the new header
@@ -454,12 +522,14 @@ impl ClauseDb {
         old_arena: Seq<u32>,
     ) -> bool {
         &&& self.refs@ == old.refs@.push(start as u32)
+        &&& self.freed@ == old.freed@.push(not_freed())
         &&& self.arena@.len() == start + HDR + i
         &&& self.arena@.subrange(0, start + HDR) =~= hdr_arena
         &&& hdr_arena.subrange(0, start) =~= old_arena
         &&& hdr_arena.len() == start + HDR
         &&& start == old_arena.len()
-        &&& start <= u32::MAX
+        &&& start < u32::MAX
+        &&& old.refs@.len() < 0x7fff_ffff
         &&& lits.len() <= u32::MAX
         &&& db_wf(old)
         &&& forall|t: int| 0 <= t < i ==>
@@ -472,11 +542,107 @@ impl ClauseDb {
     spec fn lits_inv(&self, ci: int, base: int, len: int, out: Seq<i32>, k: int) -> bool {
         &&& db_wf(self)
         &&& ci < db_view(self).len()
+        &&& self.refs@[ci] != FREED
         &&& base == self.refs@[ci] + HDR
         &&& len == db_view(self)[ci].lits.len()
         &&& base + len <= self.arena@.len()
         &&& view_clause(out) =~= db_view(self)[ci].lits.subrange(0, k)
     }
+}
+
+impl ClauseDb {
+    /// Collecting garbage from `n` clauses, after the first `ci`: the new `arena`, `refs` and
+    /// `freed` are well formed and name those clauses as before, and the new arena is no longer
+    /// than the old one up to the next clause still to copy.
+    #[verifier::inline]
+    spec fn collect_inv(&self, arena: Seq<u32>, refs: Seq<u32>, freed: Seq<ClauseEntry>, n: int, ci: int) -> bool {
+        &&& db_wf(self)
+        &&& n == self.refs@.len()
+        &&& 0 <= ci <= n
+        &&& refs.len() == ci
+        &&& wf_of(arena, refs, freed)
+        &&& forall|i: int| 0 <= i < ci ==> #[trigger] view_of(arena, refs, freed)[i] == db_view(self)[i]
+        &&& arena.len() <= self.arena@.len()
+        &&& forall|cj: int| ci <= cj < self.refs@.len() && #[trigger] self.refs@[cj] != FREED ==>
+            arena.len() <= self.refs@[cj]
+    }
+
+    /// Copying clause `ci`, or freeing it when it is deleted, keeps `collect_inv`.
+    proof fn lemma_collect_step(
+        &self,
+        a0: Seq<u32>,
+        r0: Seq<u32>,
+        f0: Seq<ClauseEntry>,
+        a1: Seq<u32>,
+        r1: Seq<u32>,
+        f1: Seq<ClauseEntry>,
+        ci: int,
+    )
+        requires
+            self.collect_inv(a0, r0, f0, self.refs@.len() as int, ci),
+            ci < self.refs@.len(),
+            db_view(self)[ci].deleted ==> {
+                &&& r1 == r0.push(FREED)
+                &&& f1 == f0.push(db_view(self)[ci])
+                &&& a1 == a0
+            },
+            !db_view(self)[ci].deleted ==> {
+                &&& r1 == r0.push(a0.len() as u32)
+                &&& f1 == f0.push(not_freed())
+                &&& a1.len() == a0.len() + (end_at(self.arena@, self.refs@[ci] as int) - self.refs@[ci])
+                &&& forall|i: int| #![trigger a1[i]] 0 <= i < a1.len() ==> if i < a0.len() {
+                    a1[i] == a0[i]
+                } else {
+                    cloned::<u32>(self.arena@[self.refs@[ci] + i - a0.len()], a1[i])
+                }
+            },
+        ensures
+            self.collect_inv(a1, r1, f1, self.refs@.len() as int, ci + 1),
+    {
+        let old_view = db_view(self);
+        if old_view[ci].deleted {
+            assert forall|i: int| 0 <= i < ci + 1 implies #[trigger] view_of(a1, r1, f1)[i] == old_view[i] by {
+                if i < ci {
+                    assert(view_of(a0, r0, f0)[i] == old_view[i]);
+                }
+            }
+        } else {
+            let c = self.refs@[ci] as int;
+            let n0 = a0.len() as int;
+            assert(c != FREED);
+            assert forall|i: int| n0 <= i < a1.len() implies #[trigger] a1[i] == self.arena@[c + i - n0] by {
+                assert(cloned::<u32>(self.arena@[c + i - n0], a1[i]));
+            }
+            assert(entry_at(a1, n0).lits =~= entry_at(self.arena@, c).lits);
+            assert(entry_at(a1, n0) == entry_at(self.arena@, c));
+            assert forall|i: int| 0 <= i < ci && r0[i] != FREED implies
+                entry_at(a1, #[trigger] r0[i] as int) == entry_at(a0, r0[i] as int)
+                && end_at(a1, r0[i] as int) == end_at(a0, r0[i] as int) by {
+                let d = r0[i] as int;
+                assert(entry_at(a1, d).lits =~= entry_at(a0, d).lits);
+            }
+            assert forall|i: int| 0 <= i < ci + 1 implies #[trigger] view_of(a1, r1, f1)[i] == old_view[i] by {
+                if i < ci {
+                    assert(view_of(a0, r0, f0)[i] == old_view[i]);
+                }
+            }
+            assert forall|cj: int| ci + 1 <= cj < self.refs@.len() && #[trigger] self.refs@[cj] != FREED implies
+                a1.len() <= self.refs@[cj] by {
+                assert(end_at(self.arena@, c) <= self.refs@[cj]);
+            }
+        }
+    }
+}
+
+/// The collected DB is well formed and names the same clauses.
+proof fn lemma_collected(d0: &ClauseDb, d1: &ClauseDb)
+    requires
+        d0.collect_inv(d1.arena@, d1.refs@, d1.freed@, d0.refs@.len() as int, d0.refs@.len() as int),
+    ensures
+        db_wf(d1),
+        db_view(d1) == db_view(d0),
+{
+    assert(db_view(d1) =~= db_view(d0));
 }
 
 /// The clause whose header starts at arena word `c`.
@@ -499,35 +665,62 @@ pub(crate) closed spec fn end_at(arena: Seq<u32>, c: int) -> int {
     c + 6 + arena[c + 1]
 }
 
-/// The arena holds each clause's header and literals inside the arena, in order of index, with
-/// no two clauses sharing a word. Each header takes six words, so clause `ci` starts at word
-/// `6 * ci` or later, and every saved scan position is at least 2.
+/// There are fewer than 2^31 clauses, and a clause whose arena space was freed is deleted. The
+/// arena holds the header and literals of every other clause, in order of index, with no two
+/// clauses overlapping, and every saved scan position is at least 2.
 pub(crate) closed spec fn db_wf(db: &ClauseDb) -> bool {
-    &&& forall|ci: int| 0 <= ci < db.refs@.len() ==>
-        #[trigger] db.refs@[ci] + 6 <= db.arena@.len()
-            && end_at(db.arena@, db.refs@[ci] as int) <= db.arena@.len()
-            && db.refs@[ci] >= 6 * ci
-            && db.arena@[db.refs@[ci] as int] >= 2
-    &&& forall|ci: int, cj: int| 0 <= ci < cj < db.refs@.len() ==>
-        end_at(db.arena@, #[trigger] db.refs@[ci] as int) <= #[trigger] db.refs@[cj]
+    wf_of(db.arena@, db.refs@, db.freed@)
 }
 
-/// There are fewer than 2^31 clauses: each takes at least six words, and clause offsets are `u32`.
+/// `db_wf` for the arena `arena`, the slots `refs` and the freed clauses `freed`.
+spec fn wf_of(arena: Seq<u32>, refs: Seq<u32>, freed: Seq<ClauseEntry>) -> bool {
+    &&& refs.len() == freed.len()
+    &&& refs.len() < 0x8000_0000
+    &&& forall|ci: int| 0 <= ci < refs.len() ==> {
+        &&& #[trigger] refs[ci] == FREED ==> freed[ci].deleted
+        &&& refs[ci] != FREED ==> {
+            &&& refs[ci] + 6 <= arena.len()
+            &&& end_at(arena, refs[ci] as int) <= arena.len()
+            &&& arena[refs[ci] as int] >= 2
+        }
+    }
+    &&& forall|ci: int, cj: int| 0 <= ci < cj < refs.len() && refs[ci] != FREED && refs[cj] != FREED ==>
+        end_at(arena, #[trigger] refs[ci] as int) <= #[trigger] refs[cj]
+}
+
+/// There are fewer than 2^31 clauses.
 pub(crate) proof fn lemma_db_len_bound(db: &ClauseDb)
     requires
         db_wf(db),
     ensures
         db_view(db).len() < 0x8000_0000,
 {
-    if db.refs@.len() > 0 {
-        let n = db.refs@.len() - 1;
-        assert(db.refs@[n] >= 6 * n);
-    }
+}
+
+/// A clause that is not deleted is still stored in the arena.
+proof fn lemma_resident(db: &ClauseDb, ci: int)
+    requires
+        db_wf(db),
+        0 <= ci < db.refs@.len(),
+        !db_view(db)[ci].deleted,
+    ensures
+        db.refs@[ci] != FREED,
+{
+}
+
+/// The `freed` entry of a clause that is still stored in the arena; it is never read.
+pub(crate) open spec fn not_freed() -> ClauseEntry {
+    ClauseEntry { lits: Seq::empty(), id: 0, deleted: true, learned: false }
 }
 
 /// The clauses the arena holds, by index.
 pub(crate) closed spec fn db_view(db: &ClauseDb) -> Seq<ClauseEntry> {
-    Seq::new(db.refs@.len(), |ci: int| entry_at(db.arena@, db.refs@[ci] as int))
+    view_of(db.arena@, db.refs@, db.freed@)
+}
+
+/// `db_view` for the arena `arena`, the slots `refs` and the freed clauses `freed`.
+spec fn view_of(arena: Seq<u32>, refs: Seq<u32>, freed: Seq<ClauseEntry>) -> Seq<ClauseEntry> {
+    Seq::new(refs.len(), |ci: int| if refs[ci] == FREED { freed[ci] } else { entry_at(arena, refs[ci] as int) })
 }
 
 // `zero_act_bits` and `bumped_act_bits` are plain Rust (float operations). These claim nothing:
@@ -584,25 +777,27 @@ proof fn lemma_i32_u32_roundtrip(x: i32)
     assert((#[verifier::truncate] ((#[verifier::truncate] (x as u32)) as i32)) == x) by (bit_vector);
 }
 
-/// Overwriting a header word that `entry_at` does not read (words 0 and 3) changes no clause.
-proof fn lemma_word_unchanged_view(d0: &ClauseDb, d1: &ClauseDb, w: int)
+/// Changing only the arena entries of clause `ci`, other than its length, keeps the DB well
+/// formed and every other clause's entry.
+proof fn lemma_others_unchanged(d0: &ClauseDb, d1: &ClauseDb, ci: int)
     requires
         db_wf(d0),
+        0 <= ci < d0.refs@.len(),
+        d0.refs@[ci] != FREED,
         d1.refs@ == d0.refs@,
+        d1.freed@ == d0.freed@,
         d1.arena@.len() == d0.arena@.len(),
-        0 <= w < d0.arena@.len(),
-        forall|i: int| 0 <= i < d0.arena@.len() && i != w ==> d1.arena@[i] == d0.arena@[i],
-        exists|ci: int| 0 <= ci < d0.refs@.len()
-            && (w == d0.refs@[ci] as int || w == d0.refs@[ci] as int + 3),
-        forall|ci: int| 0 <= ci < d0.refs@.len() && w == d0.refs@[ci] ==> d1.arena@[w] >= 2,
+        forall|i: int| 0 <= i < d0.arena@.len()
+            && !(d0.refs@[ci] <= i < end_at(d0.arena@, d0.refs@[ci] as int)) ==> d1.arena@[i] == d0.arena@[i],
+        d1.arena@[d0.refs@[ci] as int + 1] == d0.arena@[d0.refs@[ci] as int + 1],
+        d1.arena@[d0.refs@[ci] as int] >= 2,
     ensures
         db_wf(d1),
-        db_view(d1) == db_view(d0),
+        forall|cj: int| 0 <= cj < d0.refs@.len() && cj != ci && d0.refs@[cj] != FREED ==>
+            #[trigger] entry_at(d1.arena@, d0.refs@[cj] as int) == entry_at(d0.arena@, d0.refs@[cj] as int),
 {
-    let ci = choose|ci: int| 0 <= ci < d0.refs@.len()
-        && (w == d0.refs@[ci] as int || w == d0.refs@[ci] as int + 3);
-    assert forall|cj: int| 0 <= cj < d0.refs@.len() implies
-        #[trigger] entry_at(d1.arena@, d0.refs@[cj] as int) == entry_at(d0.arena@, d0.refs@[cj] as int) by {
+    assert forall|cj: int| 0 <= cj < d0.refs@.len() && d0.refs@[cj] != FREED implies
+        end_at(d1.arena@, #[trigger] d0.refs@[cj] as int) == end_at(d0.arena@, d0.refs@[cj] as int) by {
         let c = d0.refs@[cj] as int;
         if cj != ci {
             if cj < ci {
@@ -611,24 +806,58 @@ proof fn lemma_word_unchanged_view(d0: &ClauseDb, d1: &ClauseDb, w: int)
                 assert(end_at(d0.arena@, d0.refs@[ci] as int) <= d0.refs@[cj]);
             }
         }
+        assert(d1.arena@[c + 1] == d0.arena@[c + 1]);
+    }
+    assert forall|cj: int| 0 <= cj < d0.refs@.len() && cj != ci && d0.refs@[cj] != FREED implies
+        #[trigger] entry_at(d1.arena@, d0.refs@[cj] as int) == entry_at(d0.arena@, d0.refs@[cj] as int) by {
+        let c = d0.refs@[cj] as int;
+        if cj < ci {
+            assert(end_at(d0.arena@, c) <= d0.refs@[ci]);
+        } else {
+            assert(end_at(d0.arena@, d0.refs@[ci] as int) <= d0.refs@[cj]);
+        }
+        assert(d1.arena@[c] == d0.arena@[c]);
         assert(d1.arena@[c + 1] == d0.arena@[c + 1]);
         assert(d1.arena@[c + 2] == d0.arena@[c + 2]);
         assert(d1.arena@[c + 4] == d0.arena@[c + 4]);
         assert(d1.arena@[c + 5] == d0.arena@[c + 5]);
         assert(entry_at(d1.arena@, c).lits =~= entry_at(d0.arena@, c).lits);
     }
-    assert forall|cj: int| 0 <= cj < d1.refs@.len() implies
-        end_at(d1.arena@, #[trigger] d1.refs@[cj] as int) == end_at(d0.arena@, d0.refs@[cj] as int) by {
-        let c = d0.refs@[cj] as int;
+    assert forall|cj: int| 0 <= cj < d1.refs@.len() && d1.refs@[cj] != FREED implies
+        d1.arena@[d1.refs@[cj] as int] >= 2 by {
         if cj != ci {
+            let c = d0.refs@[cj] as int;
             if cj < ci {
                 assert(end_at(d0.arena@, c) <= d0.refs@[ci]);
             } else {
                 assert(end_at(d0.arena@, d0.refs@[ci] as int) <= d0.refs@[cj]);
             }
+            assert(d1.arena@[c] == d0.arena@[c]);
         }
-        assert(d1.arena@[c + 1] == d0.arena@[c + 1]);
     }
+}
+
+/// Overwriting a header word that `entry_at` does not read (words 0 and 3) changes no clause.
+proof fn lemma_word_unchanged_view(d0: &ClauseDb, d1: &ClauseDb, w: int)
+    requires
+        db_wf(d0),
+        d1.refs@ == d0.refs@,
+        d1.freed@ == d0.freed@,
+        d1.arena@.len() == d0.arena@.len(),
+        0 <= w < d0.arena@.len(),
+        forall|i: int| 0 <= i < d0.arena@.len() && i != w ==> d1.arena@[i] == d0.arena@[i],
+        exists|ci: int| 0 <= ci < d0.refs@.len() && d0.refs@[ci] != FREED
+            && (w == d0.refs@[ci] as int || w == d0.refs@[ci] as int + 3),
+        forall|ci: int| 0 <= ci < d0.refs@.len() && d0.refs@[ci] != FREED && w == d0.refs@[ci] ==> d1.arena@[w] >= 2,
+    ensures
+        db_wf(d1),
+        db_view(d1) == db_view(d0),
+{
+    let ci = choose|ci: int| 0 <= ci < d0.refs@.len() && d0.refs@[ci] != FREED
+        && (w == d0.refs@[ci] as int || w == d0.refs@[ci] as int + 3);
+    let c = d0.refs@[ci] as int;
+    lemma_others_unchanged(d0, d1, ci);
+    assert(entry_at(d1.arena@, c).lits =~= entry_at(d0.arena@, c).lits);
     assert(db_view(d1) =~= db_view(d0));
 }
 
@@ -637,7 +866,9 @@ proof fn lemma_mark_deleted_view(d0: &ClauseDb, d1: &ClauseDb, ci: int)
     requires
         db_wf(d0),
         0 <= ci < d0.refs@.len(),
+        d0.refs@[ci] != FREED,
         d1.refs@ == d0.refs@,
+        d1.freed@ == d0.freed@,
         d1.arena@ == d0.arena@.update(
             d0.refs@[ci] as int + 2,
             d0.arena@[d0.refs@[ci] as int + 2] | DELETED,
@@ -646,33 +877,12 @@ proof fn lemma_mark_deleted_view(d0: &ClauseDb, d1: &ClauseDb, ci: int)
         db_wf(d1),
         db_view(d1) == db_view(d0).update(ci, ClauseEntry { deleted: true, ..db_view(d0)[ci] }),
 {
-    let w = d0.refs@[ci] as int + 2;
-    let g = d0.arena@[w];
+    let c = d0.refs@[ci] as int;
+    let g = d0.arena@[c + 2];
     assert((g | 0x4000_0000u32) & 0x4000_0000u32 != 0u32) by (bit_vector);
     assert(((g | 0x4000_0000u32) & 0x8000_0000u32 != 0u32) == (g & 0x8000_0000u32 != 0u32)) by (bit_vector);
-    assert forall|cj: int| 0 <= cj < d0.refs@.len() && cj != ci implies
-        #[trigger] entry_at(d1.arena@, d0.refs@[cj] as int) == entry_at(d0.arena@, d0.refs@[cj] as int) by {
-        let c = d0.refs@[cj] as int;
-        if cj < ci {
-            assert(end_at(d0.arena@, c) <= d0.refs@[ci]);
-        } else {
-            assert(end_at(d0.arena@, d0.refs@[ci] as int) <= d0.refs@[cj]);
-        }
-        assert(entry_at(d1.arena@, c).lits =~= entry_at(d0.arena@, c).lits);
-    }
-    let c = d0.refs@[ci] as int;
+    lemma_others_unchanged(d0, d1, ci);
     assert(entry_at(d1.arena@, c).lits =~= entry_at(d0.arena@, c).lits);
-    assert forall|cj: int| 0 <= cj < d1.refs@.len() implies
-        end_at(d1.arena@, #[trigger] d1.refs@[cj] as int) == end_at(d0.arena@, d0.refs@[cj] as int) by {
-        let c2 = d0.refs@[cj] as int;
-        if cj != ci {
-            if cj < ci {
-                assert(end_at(d0.arena@, c2) <= d0.refs@[ci]);
-            } else {
-                assert(end_at(d0.arena@, d0.refs@[ci] as int) <= d0.refs@[cj]);
-            }
-        }
-    }
     assert(db_view(d1) =~= db_view(d0).update(ci, ClauseEntry { deleted: true, ..db_view(d0)[ci] }));
 }
 
@@ -681,9 +891,11 @@ proof fn lemma_swap_view(d0: &ClauseDb, d1: &ClauseDb, ci: int, a: int, b: int)
     requires
         db_wf(d0),
         0 <= ci < d0.refs@.len(),
+        d0.refs@[ci] != FREED,
         0 <= a < db_view(d0)[ci].lits.len(),
         0 <= b < db_view(d0)[ci].lits.len(),
         d1.refs@ == d0.refs@,
+        d1.freed@ == d0.freed@,
         d1.arena@ == d0.arena@
             .update(d0.refs@[ci] as int + 6 + a, d0.arena@[d0.refs@[ci] as int + 6 + b])
             .update(d0.refs@[ci] as int + 6 + b, d0.arena@[d0.refs@[ci] as int + 6 + a]),
@@ -698,29 +910,9 @@ proof fn lemma_swap_view(d0: &ClauseDb, d1: &ClauseDb, ci: int, a: int, b: int)
         ),
 {
     let c = d0.refs@[ci] as int;
-    assert forall|cj: int| 0 <= cj < d0.refs@.len() && cj != ci implies
-        #[trigger] entry_at(d1.arena@, d0.refs@[cj] as int) == entry_at(d0.arena@, d0.refs@[cj] as int) by {
-        let c2 = d0.refs@[cj] as int;
-        if cj < ci {
-            assert(end_at(d0.arena@, c2) <= d0.refs@[ci]);
-        } else {
-            assert(end_at(d0.arena@, d0.refs@[ci] as int) <= d0.refs@[cj]);
-        }
-        assert(entry_at(d1.arena@, c2).lits =~= entry_at(d0.arena@, c2).lits);
-    }
+    lemma_others_unchanged(d0, d1, ci);
     let l0 = db_view(d0)[ci].lits;
     assert(entry_at(d1.arena@, c).lits =~= l0.update(a, l0[b]).update(b, l0[a]));
-    assert forall|cj: int| 0 <= cj < d1.refs@.len() implies
-        end_at(d1.arena@, #[trigger] d1.refs@[cj] as int) == end_at(d0.arena@, d0.refs@[cj] as int) by {
-        let c2 = d0.refs@[cj] as int;
-        if cj != ci {
-            if cj < ci {
-                assert(end_at(d0.arena@, c2) <= d0.refs@[ci]);
-            } else {
-                assert(end_at(d0.arena@, d0.refs@[ci] as int) <= d0.refs@[cj]);
-            }
-        }
-    }
     assert(db_view(d1) =~= db_view(d0).update(
         ci,
         ClauseEntry { lits: l0.update(a, l0[b]).update(b, l0[a]), ..db_view(d0)[ci] },

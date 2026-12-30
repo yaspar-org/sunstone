@@ -8,6 +8,7 @@ use super::{Internal, Reason, Watch};
 
 use super::msort::sort_by_key_desc;
 use crate::tracer::ProofRecorder;
+use std::time::Instant;
 
 verus! {
 impl Internal {
@@ -25,7 +26,7 @@ impl Internal {
     {
         // A clause is protected if it is some variable's current reason.
         let reasons = self.reason_marks();
-        // Candidate learned clauses (len > 2, not reason, not a glue clause).
+        // Candidate learned clauses (live, len > 2, not reason, not a glue clause).
         // Glue clauses (LBD <= 2) are kept permanently.
         let mut cands: Vec<usize> = Vec::new();
         for &ci in it: &self.learned
@@ -33,7 +34,7 @@ impl Internal {
                 self.candidates_inv(cands@, reasons@),
         {
             proof { assert(ci == self.learned@[it.index()]); }
-            if !reasons[ci] && self.clauses.clause_len(ci) > 2 && self.clauses.lbd(ci) > 2 {
+            if !self.clauses.deleted(ci) && !reasons[ci] && self.clauses.clause_len(ci) > 2 && self.clauses.lbd(ci) > 2 {
                 cands.push(ci);
             }
         }
@@ -80,6 +81,9 @@ impl Internal {
             }
         }
         retain_live_learned(&mut self.learned, &self.clauses);
+        let started = Instant::now();
+        self.clauses.collect_garbage();
+        self.stats.add_collect(started);
     }
 
     /// One mark per clause: a clause is marked when it is the reason of a trail position.
@@ -154,6 +158,7 @@ fn sort_for_deletion(clauses: &ClauseDb, cands: &[usize]) -> (sorted: Vec<usize>
     requires
         db_wf(clauses),
         indices_below(cands@, db_view(clauses).len() as int),
+        all_live_clause_indices(cands@, db_view(clauses)),
     ensures
         reordered_from(sorted@, cands@),
 {
@@ -394,6 +399,7 @@ impl Internal {
         &&& self.cdcl_invariant()
         &&& self.reasons_marked(marks)
         &&& all_learned_clause_indices(cands, db_view(&self.clauses))
+        &&& all_live_clause_indices(cands, db_view(&self.clauses))
         &&& forall|k: int| 0 <= k < cands.len() ==> !marks[#[trigger] cands[k] as int]
     }
 
@@ -464,6 +470,11 @@ impl Internal {
 } // verus!
 
 verus! {
+/// Every index in `s` names a clause of `db` that is not deleted.
+pub(crate) open spec fn all_live_clause_indices(s: Seq<usize>, db: Seq<ClauseEntry>) -> bool {
+    forall|k: int| 0 <= k < s.len() ==> !db[#[trigger] s[k] as int].deleted
+}
+
 /// Every index in `s` names a learned clause of `db`.
 pub(crate) open spec fn all_learned_clause_indices(s: Seq<usize>, db: Seq<ClauseEntry>) -> bool {
     forall|k: int| 0 <= k < s.len() ==> #[trigger] s[k] < db.len() && db[s[k] as int].learned

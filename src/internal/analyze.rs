@@ -406,6 +406,7 @@ pub(crate) open spec fn analyze_pre(s: &Internal, k: int) -> bool {
     &&& s.trail_ok()
     &&& db_wf(&s.clauses)
     &&& 0 <= k < db.len()
+    &&& !db[k].deleted
     &&& forall|m: int| #[trigger] db[k].lits.contains(m) ==>
         exists|j: int| 0 <= j < trail.len() && #[trigger] trail[j] == -m
     &&& exists|j: int| 0 <= j < trail.len() && #[trigger] db[k].lits.contains(-trail[j])
@@ -591,6 +592,7 @@ pub(crate) open spec fn cursor_inv(
         &&& pivot is None
     }
     &&& ci < start.db.len()
+    &&& !start.db[ci as int].deleted
     &&& rp.len() > 0 ==> forall|m: int| #[trigger] start.db[conflict].lits.contains(m) ==>
         covered(start.trail, xs, start.trail.len() as int, m)
     &&& counter > 0 || rp.len() == 0

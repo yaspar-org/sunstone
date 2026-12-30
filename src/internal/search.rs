@@ -27,6 +27,7 @@ use crate::specs::protocol::*;
 use crate::tracer::ProofRecorder;
 #[allow(unused_imports)]
 use ipasir_spec::notifications::*;
+use std::time::Instant;
 
 /// A bounded budget for callers that want guaranteed termination; pass to
 /// [`run_cdcl_search_with_budget`]. `run_cdcl_search` is unbounded and does not use it.
@@ -131,7 +132,7 @@ impl Schedule {
             restart_num: 1,
             conf_since_restart: 0,
             restart_unit: 100,
-            reduce_at: 2000,
+            reduce_at: 300,
         }
     }
 
@@ -156,14 +157,15 @@ impl Schedule {
         self.conf_since_restart += 1;
     }
 
-    /// Whether enough clauses have been learned to shrink the database.
+    /// Whether enough conflicts have accrued to shrink the database.
     fn reduce_due(&self, stats: &crate::stats::Stats) -> bool {
-        stats.learned_clauses >= self.reduce_at
+        stats.conflicts >= self.reduce_at
     }
 
-    /// Schedule the next reduction.
-    fn delay_reduce(&mut self) {
-        self.reduce_at += 1000;
+    /// Schedule the next reduction `25 * sqrt(conflicts)` conflicts from now.
+    fn delay_reduce(&mut self, stats: &crate::stats::Stats) {
+        let delta = (25.0 * (stats.conflicts as f64).sqrt()) as u64;
+        self.reduce_at = stats.conflicts + delta.max(1);
     }
 }
 
@@ -704,6 +706,7 @@ impl Internal {
         requires
             self.parts_ok(),
             clause_index < db_view(&self.clauses).len(),
+            !db_view(&self.clauses)[clause_index as int].deleted,
         ensures
             self.max_level_at(clause_index as int, max as int),
     {
@@ -1101,8 +1104,10 @@ impl Internal {
             final(self).num_vars == old(self).num_vars,
     {
         if self.schedule.reduce_due(&self.stats) {
+            let started = Instant::now();
             self.reduce_db(tracer);
-            self.schedule.delay_reduce();
+            self.stats.add_reduce(started);
+            self.schedule.delay_reduce(&self.stats);
         }
     }
 
@@ -1420,7 +1425,7 @@ pub(crate) assume_specification[ Schedule::count_conflict ](s: &mut Schedule);
 pub(crate) assume_specification[ Schedule::reduce_due ](s: &Schedule, stats: &crate::stats::Stats) -> bool;
 
 #[allow(unsafe_code)]
-pub(crate) assume_specification[ Schedule::delay_reduce ](s: &mut Schedule);
+pub(crate) assume_specification[ Schedule::delay_reduce ](s: &mut Schedule, stats: &crate::stats::Stats);
 
 #[allow(unsafe_code)]
 assume_specification[ ConflictBudget::new ](limit: Option<u64>, stats: &crate::stats::Stats) -> ConflictBudget;
@@ -1685,6 +1690,7 @@ impl Internal {
         let lits = db_view(&self.clauses)[ci].lits;
         &&& self.parts_ok()
         &&& 0 <= ci < db_view(&self.clauses).len()
+        &&& !db_view(&self.clauses)[ci].deleted
         &&& forall|t: int| 0 <= t < position ==> level_view(&self.assignment, abs_lit(#[trigger] lits[t])) <= max
         &&& max == 0 || exists|t: int| 0 <= t < position && level_view(&self.assignment, abs_lit(#[trigger] lits[t])) == max
     }
