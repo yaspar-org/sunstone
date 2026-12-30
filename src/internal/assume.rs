@@ -290,7 +290,8 @@ impl Internal {
             invariant
                 q <= rev_reasons@.len(),
                 db_wf(&self.clauses),
-                forall|k: int| 0 <= k < rev_reasons@.len() ==> #[trigger] rev_reasons@[k] < db_view(&self.clauses).len(),
+                forall|k: int| 0 <= k < rev_reasons@.len() ==> #[trigger] rev_reasons@[k] < db_view(&self.clauses).len()
+                    && !db_view(&self.clauses)[rev_reasons@[k] as int].deleted,
                 ants@.len() == rev_reasons@.len() - q,
                 forall|k: int| 0 <= k < ants@.len() ==>
                     #[trigger] ants@[k] as int == db_view(&self.clauses)[rev_reasons@[rev_reasons@.len() - 1 - k] as int].id,
@@ -405,6 +406,7 @@ impl Internal {
         &&& self.parts_ok()
         &&& n == self.num_vars + 1
         &&& 0 <= ci < db_view(&self.clauses).len()
+        &&& !db_view(&self.clauses)[ci].deleted
         &&& 0 <= k <= db_view(&self.clauses)[ci].lits.len()
         &&& marks.len() == n
         &&& marks0.len() == n
@@ -458,6 +460,7 @@ impl Internal {
         &&& forall|r: int| #[trigger] rpos_rev.contains(r) <==> (x.contains(r) && !s.contains(r))
         &&& rev_reasons.len() == rpos_rev.len()
         &&& forall|q: int| 0 <= q < rpos_rev.len() ==> #[trigger] rev_reasons[q] as int == reasons[rpos_rev[q]]
+        &&& forall|q: int| 0 <= q < rev_reasons.len() ==> !db[#[trigger] rev_reasons[q] as int].deleted
         &&& met(t, reasons, db, x, marks, i, p0)
         &&& forall|j: int| #[trigger] x.contains(j) && !s.contains(j) ==> met(t, reasons, db, x, marks, i, j)
         &&& core.len() >= 1

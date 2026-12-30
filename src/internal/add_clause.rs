@@ -313,6 +313,7 @@ impl Internal {
         &&& nf <= k <= len
         &&& self.unwatched_reorder(s2, ci)
         &&& ci == db_view(&s2.clauses).len() - 1
+        &&& !db_view(&self.clauses)[ci].deleted
         &&& len == db_view(&self.clauses)[ci].lits.len()
         &&& self.lits_not_false(ci, 0, nf)
         &&& nf < 2 ==> self.lits_false(ci, nf, k)

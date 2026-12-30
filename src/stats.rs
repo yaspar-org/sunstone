@@ -16,10 +16,14 @@ use vstd::prelude::verus;
 pub enum Segment {
     /// Unit propagation
     Propagate,
+    /// Learned-clause database reduction, including garbage collection
+    Reduce,
+    /// Garbage collection of the clause arena
+    Collect,
 }
 
 impl Segment {
-    pub const ALL: [Segment; 1] = [Segment::Propagate];
+    pub const ALL: [Segment; 3] = [Segment::Propagate, Segment::Reduce, Segment::Collect];
 
     const COUNT: usize = Segment::ALL.len();
 
@@ -27,6 +31,8 @@ impl Segment {
     pub fn label(self) -> &'static str {
         match self {
             Segment::Propagate => "propagation",
+            Segment::Reduce => "reduction",
+            Segment::Collect => "collection",
         }
     }
 }
@@ -77,6 +83,16 @@ impl Stats {
             self.conflicts += 1;
         }
         self.add_time(Segment::Propagate, started.elapsed());
+    }
+
+    /// Count the time since `started` as reduction.
+    pub(crate) fn add_reduce(&mut self, started: Instant) {
+        self.add_time(Segment::Reduce, started.elapsed());
+    }
+
+    /// Count the time since `started` as garbage collection.
+    pub(crate) fn add_collect(&mut self, started: Instant) {
+        self.add_time(Segment::Collect, started.elapsed());
     }
 
     /// Wall-clock time since the solver was created.
@@ -192,5 +208,11 @@ pub(crate) assume_specification[ Stats::new ]() -> Stats;
 
 #[allow(unsafe_code)]
 pub(crate) assume_specification[ Stats::add_propagate ](s: &mut Stats, propagated: u64, conflict: bool, started: Instant);
+
+#[allow(unsafe_code)]
+pub(crate) assume_specification[ Stats::add_reduce ](s: &mut Stats, started: Instant);
+
+#[allow(unsafe_code)]
+pub(crate) assume_specification[ Stats::add_collect ](s: &mut Stats, started: Instant);
 
 } // verus!
